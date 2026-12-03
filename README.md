@@ -1,292 +1,301 @@
 # SGLU — Backend
 
-API Spring Boot 4.1.1 / Java 21. Implementa login, cadastro/listagem de usuários, clientes e produtos, perfis ADMINISTRADOR/OPERADOR e criação controlada do primeiro Administrador.
+API REST do **SGLU – Sistema de Gestão Logística UFSCar**, projeto da disciplina Gestão de Projetos e Qualidade de Software (UFSCar). Ela atende o frontend ([logistica-ufscar-frontend](https://github.com/danilloufscar/logistica-ufscar-frontend)) e o Portal do Cliente.
 
-## Arquitetura
+Estado na entrega final (dezembro de 2026): **RF01 a RF19 implementados**, com as regras de negócio RN01 a RN08. O uso do sistema está descrito no [Manual do usuário](https://github.com/danilloufscar/logistica-ufscar-frontend/blob/main/docs/manual/manual-do-usuario.md), que fica no repositório do frontend.
 
-`AuthController → AutenticacaoService → AuthenticationManager → UsuarioDetailsService → UsuarioRepository → PostgreSQL`.
+## Sumário
 
-Depois da autenticação, `TokenService` emite o JWT. MVC utiliza controllers HTTP, modelos de domínio e DTOs JSON como representação de saída. Regras ficam nos serviços; persistência nos repositories. Dependências são recebidas pelo construtor. Spring Security cuida de BCrypt, validação do JWT e autorização.
+- [Tecnologias](#tecnologias)
+- [Como executar](#como-executar)
+- [Base de demonstração](#base-de-demonstração)
+- [Executar fora do Docker](#executar-fora-do-docker)
+- [Variáveis de ambiente](#variáveis-de-ambiente)
+- [Arquitetura](#arquitetura)
+- [Segurança e perfis](#segurança-e-perfis)
+- [API](#api)
+- [Regras de negócio](#regras-de-negócio)
+- [Banco de dados e migrações](#banco-de-dados-e-migrações)
+- [Testes e qualidade](#testes-e-qualidade)
+- [Fluxo de trabalho](#fluxo-de-trabalho)
 
-## Executar localmente (PowerShell)
+## Tecnologias
 
-Pré-requisitos: JDK 21 em `JAVA_HOME` e PostgreSQL disponível (ou Docker Compose para iniciar somente o banco). O Maven Wrapper está no repositório.
+- Java 21 e Spring Boot 4.1.1 (Web MVC, Validation, Data JPA, Security, OAuth2 Resource Server para JWT)
+- PostgreSQL 17 com migrações Flyway; H2 (modo PostgreSQL) nos testes
+- JUnit, Mockito e JaCoCo; GitHub Actions
+- Docker e Docker Compose
+- Somente ferramentas gratuitas e de código aberto, sem serviços pagos
 
-1. Configure as variáveis no terminal em que iniciará a aplicação. `.env.example` lista todas elas, mas o Spring **não carrega `.env` automaticamente**.
+## Como executar
+
+O caminho recomendado sobe banco, backend e frontend com o Docker Compose deste repositório.
+
+**Pré-requisitos:** Git, e Docker com Docker Compose.
+
+1. Clone os dois repositórios **na mesma pasta**, com estes nomes:
+
+   ```bash
+   git clone https://github.com/danilloufscar/logistica-ufscar-backend.git
+   git clone https://github.com/danilloufscar/logistica-ufscar-frontend.git
+   cd logistica-ufscar-backend
+   ```
+
+   O Compose procura o frontend em `../logistica-ufscar-frontend`. Para usar outra pasta, defina `FRONTEND_CONTEXT` no `.env`.
+
+2. Crie o `.env` a partir do exemplo:
+
+   ```bash
+   cp .env.example .env               # PowerShell: Copy-Item .env.example .env
+   ```
+
+3. No `.env`, preencha:
+
+   - `DB_PASSWORD`: uma senha qualquer para o PostgreSQL local.
+   - `JWT_SECRET`: chave em Base64 com pelo menos 32 bytes aleatórios. Gere com um destes comandos:
+
+     ```bash
+     openssl rand -base64 32
+     ```
+
+     ```powershell
+     $b = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)
+     ```
+
+4. Escolha como a base começa:
+
+   - **Com dados de demonstração:** `SPRING_PROFILES_ACTIVE=demo`. A base já vem com usuários, clientes, produtos, pedidos e movimentações fictícios. Veja [Base de demonstração](#base-de-demonstração).
+   - **Vazia:** deixe `SPRING_PROFILES_ACTIVE=default` e crie o primeiro Administrador com `BOOTSTRAP_ADMIN_ENABLED=true`, `BOOTSTRAP_ADMIN_NAME`, `BOOTSTRAP_ADMIN_EMAIL` (fictício) e `BOOTSTRAP_ADMIN_PASSWORD` (12 ou mais caracteres). Depois do primeiro início, volte `BOOTSTRAP_ADMIN_ENABLED` para `false` e apague a senha do `.env`.
+
+5. Suba o sistema:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+| Serviço | Endereço |
+|---|---|
+| Sistema (frontend) | http://localhost:3000 |
+| Portal do Cliente | http://localhost:3000/acompanhamento |
+| API | http://localhost:8080/api |
+| PostgreSQL | localhost:5432 (base `sglu`) |
+
+As portas mudam com `FRONTEND_PORT`, `BACKEND_PORT` e `DB_PORT`. Os serviços escutam só em `127.0.0.1`. Dentro do Docker, a API acessa o banco em `db:5432`.
+
+Comandos úteis:
+
+```bash
+docker compose ps                 # situação dos serviços
+docker compose logs -f backend    # logs da API (Flyway, bootstrap, erros)
+docker compose down               # para tudo e mantém os dados
+docker compose down -v            # para tudo e APAGA a base (volume postgres-data)
+```
+
+Ao atualizar o código, rode `docker compose up -d --build` de novo. As migrações pendentes são aplicadas no início. Em uma base já usada, mantenha `DB_PASSWORD` e `JWT_SECRET`: trocar a chave JWT invalida as sessões abertas.
+
+## Base de demonstração
+
+O profile `demo` popula uma **base nova** com dados fictícios (RNF06) para homologação e apresentação. Ele acrescenta `classpath:db/demo` às localizações do Flyway (`application-demo.properties`), e os scripts dessa pasta rodam depois das migrações normais.
+
+| Script | Conteúdo |
+|---|---|
+| `V10_1__demo_cadastros.sql` | 3 usuários, 6 clientes e 8 produtos |
+| `V10_2__demo_pedidos.sql` | 15 pedidos em todos os status, com itens, histórico e 4 ocorrências |
+| `V10_3__demo_estoque.sql` | Entradas, ajustes, saídas dos despachos, saldos e uma conferência final das regras |
+
+Usuários criados, todos com a senha **`Demo@SGLU2026`** (guardada só como hash BCrypt):
+
+| Perfil | E-mail |
+|---|---|
+| Administrador | `admin@sglu.example` |
+| Operador | `operador@sglu.example` |
+| Operador | `juliana.prado@sglu.example` |
+
+A base cobre os cenários da apresentação:
+
+- pedidos atrasados: `2N7QK4PX` em trânsito e `638GEHVN` em separação;
+- despacho bloqueado por falta de estoque: `PKFTYEYY`;
+- pedidos em Criado, que podem ser editados e cancelados: `GNFGX3B3` e `TY4PHK89`;
+- três produtos no estoque mínimo ou abaixo dele;
+- ajustes de inventário com justificativa;
+- sete entregas, cinco delas no prazo, para o relatório.
+
+O roteiro completo está na seção 10 do manual do usuário.
+
+Cuidados:
+
+- **As datas são relativas ao dia em que a base é criada.** Para o relatório mostrar as entregas, escolha um período que comece no dia 1º do mês anterior.
+- **Use somente em base nova.** O primeiro script recusa a execução se já houver clientes, produtos, pedidos ou movimentações. Um Administrador criado pelo bootstrap pode existir; com o profile `demo`, o bootstrap nem é necessário.
+- **Uma base criada com `demo` deve continuar com `demo`.** Sem o profile, o Flyway não encontra as versões 10.1 a 10.3 já aplicadas e a validação impede o início. Para voltar a uma base normal, use `docker compose down -v`.
+- Para recriar a demonstração com datas atualizadas: `docker compose down -v` e depois `docker compose up -d --build`.
+- Nunca ative o profile `demo` em uma base com dados reais.
+
+Os scripts são exclusivos do PostgreSQL e não rodam nos testes (profile `test`). A versão 10.x fica depois da V10 e antes de qualquer futura V11, então novas migrações continuam sendo aplicadas normalmente na base de demonstração.
+
+## Executar fora do Docker
+
+Para desenvolver pelo IntelliJ ou pelo Maven, suba só o banco e rode a API localmente. É preciso o JDK 21 em `JAVA_HOME`.
+
+```bash
+docker compose up -d db
+```
+
+O Spring **não lê o `.env`** fora do Compose. Defina as variáveis no terminal ou na configuração de execução da IDE.
 
 ```powershell
 $env:DB_URL = 'jdbc:postgresql://localhost:5432/sglu'
 $env:DB_USERNAME = 'sglu'
-$env:DB_PASSWORD = Read-Host 'Senha do banco' -MaskInput
-$bytes = [byte[]]::new(32)
-$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-$rng.GetBytes($bytes)
-$rng.Dispose()
-$env:JWT_SECRET = [Convert]::ToBase64String($bytes)
-```
-
-`-MaskInput` requer PowerShell 7; em versões anteriores configure os segredos pelas variáveis de ambiente do sistema. Guarde a chave JWT em local seguro e reutilize-a nos reinícios; substituí-la invalida os tokens anteriores. Não registre segredos no Git.
-
-2. Se usar Docker, execute `docker compose up -d db`. O compose usa `DB_PASSWORD` do ambiente e mantém o banco em volume. Se já existe PostgreSQL, ajuste a conexão para uma base vazia `sglu`.
-
-3. Na primeira execução, configure um Administrador com dados fictícios de desenvolvimento:
-
-```powershell
-$env:BOOTSTRAP_ADMIN_ENABLED = 'true'
-$env:BOOTSTRAP_ADMIN_NAME = 'Administrador de desenvolvimento'
-$env:BOOTSTRAP_ADMIN_EMAIL = 'admin@example.com'
-$env:BOOTSTRAP_ADMIN_PASSWORD = Read-Host 'Senha inicial (12+ caracteres)' -MaskInput
+$env:DB_PASSWORD = Read-Host 'Senha do banco' -MaskInput   # PowerShell 7
+$env:JWT_SECRET = '<a mesma chave do .env>'
+$env:SPRING_PROFILES_ACTIVE = 'demo'                        # opcional, só em base nova
 .\mvnw.cmd spring-boot:run
 ```
 
-Flyway cria e atualiza as tabelas; Hibernate apenas valida o esquema. O bootstrap salva somente o hash BCrypt. Se já houver Administrador, preserva seus dados; se o e-mail pertencer a um Operador, falha sem promovê-lo. Execute a primeira inicialização com uma única instância da aplicação. Nos próximos inícios, defina `BOOTSTRAP_ADMIN_ENABLED=false` e remova as variáveis de credenciais iniciais.
-
-## Contrato com o frontend
-
-`POST http://localhost:8080/api/auth/login`, `Content-Type: application/json`:
-
-```json
-{"email":"admin@example.com","senha":"sua-senha"}
+```bash
+export DB_URL=jdbc:postgresql://localhost:5432/sglu DB_USERNAME=sglu DB_PASSWORD=... JWT_SECRET=...
+./mvnw spring-boot:run
 ```
 
-Sucesso: HTTP 200 com `{"token":"<jwt>"}`. JWT HS256 com `sub` (e-mail), `id`, `nome`, `perfil`, `iss`, `iat`, `exp`; expira em uma hora por padrão (`JWT_EXPIRATION=PT1H`). E-mail é normalizado; senha é preservada. BCrypt aceita até 72 bytes UTF-8.
+Em seguida, inicie o frontend com `npm run dev`. O Vite encaminha `/api` para `localhost:8080`. Não rode duas instâncias da API na mesma porta: pare o serviço `backend` do Compose antes.
 
-Credenciais incorretas: HTTP 401 com:
+## Variáveis de ambiente
 
-```json
-{"codigo":"CREDENCIAIS_INVALIDAS","mensagem":"E-mail ou senha incorretos","detalhes":{}}
-```
-
-Campos inválidos/JSON inválido retornam 400. Rotas internas recebem `Authorization: Bearer <token>`; token ausente, inválido ou expirado retorna 401, e perfil sem permissão retorna 403. Não são criadas sessões HTTP.
-
-As famílias `/api/usuarios`, `/api/estoque/ajustes` e `/api/relatorios` exigem ADMINISTRADOR. Demais rotas exigem ADMINISTRADOR ou OPERADOR, exceto o POST de login. Cadastro/listagem de usuários estão implementados; estoque e relatórios têm somente regras de autorização preparadas. O portal público será liberado junto à sua implementação. Swagger também está protegido nesta etapa.
-
-O frontend existente pode usar seu proxy `/api` para o backend em `localhost:8080`; chamadas diretas de outra origem não têm CORS liberado. Tela de login, redirecionamento e logout no front são outra etapa. Logout local remove o token; não há refresh/revogação imediata neste escopo.
-
-## Cadastro e listagem de usuários — RF02
-
-Fluxo MVC: `UsuarioController → UsuarioService → UsuarioRepository`. Validação de entrada nos DTOs; normalização de e-mail, unicidade, codificação da senha e transações no serviço; restrição UNIQUE também no banco. A autorização é aplicada pela SecurityFilterChain existente.
-
-Ambos os endpoints exigem `Authorization: Bearer <token-de-administrador>`.
-
-`POST /api/usuarios`, corpo JSON:
-
-```json
-{
-  "nome": "Operador de teste",
-  "email": "operador.teste@example.com",
-  "senha": "SenhaLocal@123",
-  "perfil": "OPERADOR"
-}
-```
-
-Todos os campos são obrigatórios. Nome: até 120 caracteres; e-mail: válido, até 254 caracteres, único após normalização de espaços externos/caixa; perfil: exatamente `ADMINISTRADOR` ou `OPERADOR`, sem valores numéricos. Senha não vazia e até 72 bytes UTF-8 (limite BCrypt); seu conteúdo é preservado, inclusive espaços. Não foi acrescentado um tamanho mínimo de senha ao RF02, pois ele não é definido no enunciado. A política do Administrador de bootstrap permanece separada.
-
-Sucesso: **201 Created**, somente com os campos públicos:
-
-```json
-{"id":2,"nome":"Operador de teste","email":"operador.teste@example.com","perfil":"OPERADOR"}
-```
-
-O identificador acima é ilustrativo. O usuário recém-criado pode entrar pelo `POST /api/auth/login` com a senha inicial.
-
-`GET /api/usuarios`: **200 OK**, array JSON de usuários com os mesmos quatro campos, ordenado por nome e depois id. A listagem não expõe senha nem hash. Não há edição/exclusão de usuários nesta etapa.
-
-| Situação | HTTP | Código |
+| Variável | Obrigatória | Descrição |
 |---|---|---|
-| Campos ausentes/inválidos ou senha acima de 72 bytes | 400 | DADOS_INVALIDOS |
-| JSON/perfil não interpretável, inclusive perfil numérico | 400 | JSON_INVALIDO |
-| E-mail já cadastrado | 409 | EMAIL_JA_CADASTRADO |
-| Conflito na restrição do banco, inclusive corrida após checagem prévia | 409 | CONFLITO_DADOS |
-| Sem token válido | 401 | NAO_AUTENTICADO |
-| Token de Operador | 403 | ACESSO_NEGADO |
+| `DB_PASSWORD` | sim | Senha do PostgreSQL |
+| `JWT_SECRET` | sim | Chave HS256 em Base64, com 32 bytes ou mais; a aplicação não inicia sem ela |
+| `DB_URL` | fora do Compose | Padrão `jdbc:postgresql://localhost:5432/sglu` |
+| `DB_USERNAME` | não | Padrão `sglu` |
+| `JWT_EXPIRATION` | não | Validade do token (ISO-8601); padrão `PT1H` |
+| `SPRING_PROFILES_ACTIVE` | não | `demo` para a base de demonstração; padrão `default` |
+| `BOOTSTRAP_ADMIN_ENABLED` | não | `true` só no primeiro início de uma base vazia |
+| `BOOTSTRAP_ADMIN_NAME`, `_EMAIL`, `_PASSWORD` | com bootstrap | Dados do primeiro Administrador; senha com 12 ou mais caracteres |
+| `FRONTEND_CONTEXT` | não | Pasta do frontend para o Compose; padrão `../logistica-ufscar-frontend` |
+| `FRONTEND_PORT`, `BACKEND_PORT`, `DB_PORT` | não | Portas publicadas; padrões 3000, 8080 e 5432 |
 
-No Insomnia: autentique como Administrador, use seu Bearer token para cadastrar e listar, depois entre com o novo Operador. Com o token do Operador, GET e POST `/api/usuarios` devem retornar 403. Repetir o e-mail (mesmo mudando caixa/espaços externos) deve retornar 409. Campos inválidos devem retornar 400 sem criar usuário.
+Nunca registre o `.env` ou segredos no Git (o `.gitignore` e o `.dockerignore` já excluem o `.env`).
 
-## Cadastro e listagem de clientes e produtos — RF03
+## Arquitetura
 
-Fluxos MVC: `ClienteController → ClienteService → ClienteRepository` e `ProdutoController → ProdutoService → ProdutoRepository`. DTOs validam a entrada e definem o JSON de saída; serviços controlam transações; entidades representam os cadastros persistidos.
+Camadas MVC, com dependências recebidas pelo construtor:
 
-As quatro operações permitem **ADMINISTRADOR e OPERADOR**, sempre com `Authorization: Bearer <token>` e, nos POSTs, `Content-Type: application/json`.
+```
+controller  → recebe HTTP, valida DTOs e define o status da resposta
+service     → regras de negócio e transações (RN01–RN08)
+repository  → Spring Data JPA; projeções de leitura nos relatórios
+model       → entidades JPA e enums de domínio (StatusPedido, Perfil...)
+dto         → contratos JSON de entrada e saída, inclusive os de erro
+config      → segurança, JWT, relógio e bootstrap do Administrador
+```
 
-| Método | Rota | Resultado |
+O Flyway cria e evolui o esquema, e o Hibernate apenas valida (`ddl-auto=validate`). Datas de negócio (atraso, data das movimentações e relatórios) usam o fuso `America/Sao_Paulo`. Os instantes são gravados com fuso (`TIMESTAMP WITH TIME ZONE`).
+
+## Segurança e perfis
+
+- **Login:** `POST /api/auth/login` devolve um JWT HS256 com `sub` (e-mail), `id`, `nome`, `perfil`, `iss`, `iat` e `exp`. A API é stateless, sem sessão HTTP. O logout é feito no cliente.
+- **Senhas:** só o hash BCrypt é guardado. O limite é de 72 bytes UTF-8.
+- **Autorização:**
+
+| Rotas | Acesso |
+|---|---|
+| `POST /api/auth/login` | público |
+| `GET /api/acompanhamento/{codigo}` | público (Portal do Cliente) |
+| `/api/usuarios/**`, `/api/estoque/ajustes/**`, `/api/relatorios/**` | ADMINISTRADOR |
+| demais rotas, inclusive o Swagger UI | ADMINISTRADOR ou OPERADOR |
+
+- Token ausente, inválido ou expirado devolve **401**. Perfil sem permissão devolve **403**.
+- O código de consulta do pedido tem 8 caracteres aleatórios (`SecureRandom`), sem caracteres ambíguos e não sequencial.
+- O portal público devolve só código, status, prazo e as datas das mudanças de status. Não expõe cliente, endereço, itens, usuários nem ocorrências.
+- Não há CORS liberado: o frontend acessa a API pelo proxy `/api` (nginx no Docker, Vite em desenvolvimento).
+
+## API
+
+Todas as rotas usam JSON e, exceto as públicas, o cabeçalho `Authorization: Bearer <token>`.
+
+| Método | Rota | Requisito | Descrição |
+|---|---|---|---|
+| POST | `/api/auth/login` | RF01 | `{email, senha}` → `{token}` |
+| GET / POST | `/api/usuarios` | RF02 | Lista e cadastra usuários `{nome, email, senha, perfil}` |
+| GET / POST | `/api/clientes` | RF03 | Lista e cadastra clientes `{nome, telefone, endereco}` |
+| GET / POST | `/api/produtos` | RF03 | Lista e cadastra produtos `{codigo, nome, estoqueMinimo}` |
+| POST | `/api/pedidos` | RF04 | Cria pedido `{clienteId, enderecoEntrega, prazoEntrega, itens:[{produtoId, quantidade}]}` |
+| GET | `/api/pedidos?status=&clienteId=` | RF06, RF15 | Lista os mais recentes primeiro, com filtros combináveis e o indicador `atrasado` |
+| GET | `/api/pedidos/{id}` | RF07 | Detalhe com itens e histórico |
+| PUT | `/api/pedidos/{id}` | RF05 | Edita (só em Criado ou Em separação) |
+| POST | `/api/pedidos/{id}/cancelar` | RF05 | Cancela (só em Criado ou Em separação) |
+| POST | `/api/pedidos/{id}/avancar` | RF07, RF09 | `{statusAtual}` → próxima etapa; no despacho, dá baixa no estoque |
+| GET | `/api/pedidos/{id}/timeline` | RF13 | Status e ocorrências em ordem cronológica |
+| POST | `/api/pedidos/{id}/ocorrencias` | RF14 | `{tipo, descricao, data}`; não muda o status |
+| GET | `/api/estoque` | RF10 | Saldos, com `abaixoOuNoMinimo` |
+| GET / POST | `/api/estoque/entradas` | RF08 | Últimas entradas (`?limite=5`) e registro `{produtoId, quantidade, data}` |
+| POST | `/api/estoque/ajustes` | RF11 | `{produtoId, quantidadeContada, justificativa}` (Administrador) |
+| GET | `/api/estoque/{produtoId}/movimentacoes` | RF12 | Histórico com saldo após cada movimentação |
+| GET | `/api/acompanhamento/{codigo}` | RF16, RF17 | Portal público; informa `intervaloAtualizacaoSegundos` (10) |
+| GET | `/api/relatorios/desempenho?inicio=&fim=` | RF18, RF19 | Indicadores do período (Administrador) |
+
+**Erros** seguem `{"codigo": "...", "mensagem": "...", "detalhes": {campo: mensagem}}`. Os principais códigos:
+
+| HTTP | Código | Quando |
 |---|---|---|
-| POST | `/api/clientes` | 201, cliente cadastrado |
-| GET | `/api/clientes` | 200, array de clientes |
-| POST | `/api/produtos` | 201, produto cadastrado |
-| GET | `/api/produtos` | 200, array de produtos |
+| 400 | `DADOS_INVALIDOS`, `JSON_INVALIDO`, `PARAMETRO_INVALIDO` | Campo ausente ou inválido, JSON malformado, filtro inválido |
+| 401 | `CREDENCIAIS_INVALIDAS` | "E-mail ou senha incorretos" |
+| 401 / 403 | `NAO_AUTENTICADO` / `ACESSO_NEGADO` | Sem token válido / perfil sem permissão |
+| 404 | `PEDIDO_NAO_ENCONTRADO` | Pedido ou código de consulta inexistente |
+| 409 | `EMAIL_JA_CADASTRADO`, `CODIGO_PRODUTO_JA_CADASTRADO`, `CONFLITO_DADOS` | Duplicidade |
+| 409 | `PEDIDO_NAO_EDITAVEL`, `PEDIDO_NAO_CANCELAVEL`, `PEDIDO_ENCERRADO`, `PEDIDO_SEM_PROXIMO_STATUS` | Ação proibida pelo status (RN01/RN02) |
+| 409 | `STATUS_DESATUALIZADO`, `PEDIDO_DESATUALIZADO`, `OPERACAO_CONCORRENTE` | Outra pessoa alterou o pedido antes |
+| 409 | `ESTOQUE_INSUFICIENTE` | Despacho bloqueado; traz `itens` com `solicitado`, `disponivel` e `faltante` |
+| 409 | `SALDO_LIMITE_EXCEDIDO` | Saldo ultrapassaria o limite do tipo inteiro |
 
-Corpo de `POST /api/clientes`:
+O Swagger UI (`/swagger-ui/index.html`) documenta todos os contratos e exige autenticação.
 
-```json
-{"nome":"Cliente fictício","telefone":"(16) 99999-0000","endereco":"Rua Fictícia, 10"}
+## Regras de negócio
+
+| Regra | Implementação |
+|---|---|
+| RN01 – fluxo de status | `StatusPedido.proximo()`; uma etapa por vez, sem volta. O cliente envia o `statusAtual` para evitar avanço duplicado |
+| RN02 – edição e cancelamento | Só em Criado ou Em separação; Cancelado é final (`Pedido.exigirAlteravel`) |
+| RN03 – baixa no despacho | `DespachoEstoqueService`: bloqueia os produtos em ordem de id, confere todos os itens e baixa tudo ou nada, gerando uma Saída por item |
+| RN04 – estoque mínimo | Alerta quando `saldo <= estoqueMinimo` |
+| RN05 – atraso | Prazo anterior a hoje (São Paulo) e status diferente de Entregue e Cancelado; vencer hoje não é atraso |
+| RN06 – código de consulta | 8 caracteres de `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, únicos (até 5 tentativas) |
+| RN07 – indicadores | Pedidos por status considera os **criados** no período; pontualidade e tempo médio consideram as **entregas registradas** no período. Cancelados ficam fora. Os dois dias do período são inclusivos, e percentual e média são arredondados para 2 casas (`null` sem entregas) |
+| RN08 – armazém único | Um saldo por produto, sempre inteiro e nunca negativo (restrição no banco) |
+
+## Banco de dados e migrações
+
+| Versão | Conteúdo |
+|---|---|
+| V1 | Usuários |
+| V2 | Clientes e produtos |
+| V3, V4 | Pedidos, itens e histórico (a V4, em Java, regulariza bases antigas) |
+| V5 | Saldo dos produtos e movimentações de entrada |
+| V6 | Saídas ligadas ao pedido |
+| V7 | Ajustes de inventário com justificativa |
+| V8, V9 | Ocorrências, com tipo e data |
+| V10 | Saldo após cada movimentação |
+| V10_1 a V10_3 | Só com o profile `demo`: dados de demonstração |
+
+Nenhuma migração apaga dados. Antes de atualizar uma base com dados importantes, faça backup. Se houver registros antigos inválidos, a migração recusa a atualização em vez de corrigi-los sem aviso.
+
+## Testes e qualidade
+
+```bash
+./mvnw verify          # PowerShell: .\mvnw.cmd verify
 ```
 
-Resposta ilustrativa:
+- Os testes usam H2 em modo PostgreSQL, com Flyway, e o profile `test` com credenciais fictícias. Não precisam do banco de desenvolvimento.
+- Testes unitários dos serviços com Mockito e testes de integração com MockMvc cobrem login, JWT, permissões por perfil, cadastros, pedidos, despacho com concorrência e rollback, estoque, ocorrências, acompanhamento público e relatórios.
+- O JaCoCo gera `target/site/jacoco/index.html` e **falha o build** se a cobertura de linhas do pacote `service` ficar abaixo de **70%**.
+- O GitHub Actions (`.github/workflows/ci.yml`) roda `mvnw verify` em todo push e em todo PR para a `main`, e publica o relatório do JaCoCo como artefato.
+- Na validação de 26/11/2026, os 198 testes passaram e o JaCoCo foi aprovado.
 
-```json
-{"id":1,"nome":"Cliente fictício","telefone":"(16) 99999-0000","endereco":"Rua Fictícia, 10"}
-```
+Para rodar os testes de integração também em PostgreSQL, use **uma base temporária exclusiva**, porque eles limpam as tabelas. Defina `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` e `SPRING_DATASOURCE_DRIVER_CLASS_NAME=org.postgresql.Driver` e escolha as classes com `-Dtest=...`. Os testes de migração aceitam `SGLU_MIGRATION_TEST_URL`, e cada cenário usa um schema próprio.
 
-Corpo de `POST /api/produtos`:
+**Versão do JUnit:** o RNF03 cita JUnit 5, mas o Spring Boot 4 (Spring Framework 7) exige JUnit 6. A equipe manteve a versão da stack em vez de forçar uma combinação incompatível.
 
-```json
-{"codigo":"PROD-001","nome":"Produto de teste","estoqueMinimo":5}
-```
+## Fluxo de trabalho
 
-Resposta ilustrativa:
-
-```json
-{"id":1,"codigo":"PROD-001","nome":"Produto de teste","estoqueMinimo":5}
-```
-
-Todos os campos são obrigatórios. Campos textuais não aceitam somente espaços; espaços externos são removidos. Limites técnicos adotados: nome de cliente/produto com até 120 caracteres; telefone até 30; endereço textual até 500; código até 64. Esses limites e a normalização são decisões de implementação. O telefone preserva a formatação informada. Clientes e nomes de produtos podem se repetir; o **código do produto é único**, normalizado para maiúsculas (`prod-001` e `PROD-001` identificam o mesmo código).
-
-`estoqueMinimo` aceita inteiro de 0 a 2147483647. Valores negativos, ausentes, fracionários ou fora desse intervalo são rejeitados. Envie `2`, não `2.0`: a configuração JSON impede truncamento de números decimais para inteiros. Este campo é o limite de alerta; saldo e movimentações pertencem à Release 2.
-
-As listagens retornam os mesmos campos das respostas de cadastro, ordenadas por nome e depois id; sem registros retornam `[]`. Edição e exclusão não fazem parte desta etapa.
-
-| Situação | HTTP | Código |
-|---|---|---|
-| Campo obrigatório ausente/vazio, limite textual ou estoque negativo | 400 | DADOS_INVALIDOS |
-| JSON inválido ou estoque não interpretável como inteiro | 400 | JSON_INVALIDO |
-| Código já cadastrado | 409 | CODIGO_PRODUTO_JA_CADASTRADO |
-| Conflito detectado pela restrição do banco após a checagem prévia | 409 | CONFLITO_DADOS |
-| Token ausente, inválido ou expirado | 401 | NAO_AUTENTICADO |
-
-**Migração:** ao reiniciar o backend, Flyway aplica `V2__create_clientes_produtos.sql`, criando as duas tabelas, a unicidade do código e a restrição de estoque mínimo não negativo. A V1 e os usuários existentes são preservados. Não é necessário recriar o container ou apagar o volume.
-
-**Validação no Insomnia:** entre como Administrador, cadastre e liste um cliente e um produto com os exemplos acima. Repita com o token do Operador: ambas as operações devem funcionar. Repita `PROD-001` usando `prod-001`: espere 409. Envie estoque `-1` ou `1.5`, ou omita um campo obrigatório: espere 400 sem criação. Retire o token: espere 401. Reinicie a aplicação e liste novamente para conferir a persistência.
-
-## Testes e cobertura
-
-### Correções da Release 1 e atualização de bases existentes
-
-As migrações V3/V4 criam pedidos em bases novas e regularizam tabelas que foram criadas pelo antigo `ddl-auto=update`. A V3 usa o nome reconhecido pelo Flyway; a V4 instala as restrições ausentes e ajusta a exclusão dos filhos de pedidos. Nenhuma migração apaga usuários ou pedidos. Hibernate agora usa `validate`, e nomes inválidos de migração interrompem a inicialização.
-
-Antes de atualizar uma base com dados, faça um backup. Se houver dados antigos inválidos (por exemplo, quantidade zero ou código duplicado), a migração recusa a atualização; corrija esses registros de forma explícita antes de tentar novamente. Não apague volumes nem execute a limpeza de testes no banco de desenvolvimento. Em um build existente, use `./mvnw clean verify` para remover a cópia antiga de `V3_create_pedidos.sql` que possa ter ficado em `target/classes`.
-
-Pedidos inexistentes retornam 404 (`PEDIDO_NAO_ENCONTRADO`); referências/campos inválidos, 400 (`DADOS_INVALIDOS`); filtros inválidos, 400 (`PARAMETRO_INVALIDO`); ações proibidas/status desatualizado, 409; conflito de versão, 409 (`PEDIDO_DESATUALIZADO`); sessão sem usuário válido, 401. Todos usam `{codigo, mensagem, detalhes}`. Colisões concorrentes do código de consulta são repetidas em novas transações, com limite de cinco tentativas e sem repetir outros erros de integridade.
-
-### Sistema completo com Docker Compose
-
-Mantenha os repositórios em pastas irmãs `logistica-ufscar-backend` e `logistica-ufscar-frontend`. Na pasta do backend, copie `.env.example` para `.env`, preencha `DB_PASSWORD` e `JWT_SECRET` (Base64 de pelo menos 32 bytes aleatórios). O Compose carrega `.env`; a execução direta pelo IntelliJ/Maven exige as variáveis na própria configuração de execução.
-
-Em uma base vazia, configure `BOOTSTRAP_ADMIN_ENABLED=true`, nome, e-mail fictício e senha inicial de pelo menos 12 caracteres. Após criar o Administrador, volte para `false`. Em bases já utilizadas, preserve a senha do banco e a chave JWT existentes.
-
-```powershell
-docker compose up -d --build
-docker compose ps
-docker compose logs backend
-```
-
-Frontend: `http://localhost:3000`; API: `http://localhost:8080`; PostgreSQL local: `localhost:5432`. `FRONTEND_PORT`, `BACKEND_PORT` e `DB_PORT` permitem outras portas. Dentro do Docker a API conecta sempre a `db:5432`. `FRONTEND_CONTEXT` permite informar outra pasta do frontend.
-
-Para executar o backend no IntelliJ, suba somente `docker compose up -d db`, use `DB_URL=jdbc:postgresql://localhost:5432/sglu` (ou a porta escolhida em `DB_PORT`) e inicie o frontend com `npm run dev`. Não execute duas instâncias na mesma porta. Se já houver um container antigo, confira `docker compose ps`; pare o serviço antes de mudar seu mapeamento. `docker compose down` preserva o volume; não use `down -v` para atualizar o sistema.
-
-### Isolamento da suíte
-
-Os testes integrados usam `BancoDeTeste`, que remove histórico/itens antes de pedidos e cadastros. O teste de migração verifica instalação limpa, atualização com registros existentes, preservação do usuário e recusa de registros legados inválidos. Para executar esses cenários também em PostgreSQL temporário, inclua `PedidosMigrationTest` em `-Dtest` e defina `SGLU_MIGRATION_TEST_URL` para a mesma base exclusiva; cada cenário usa um schema temporário próprio.
-
-```powershell
-.\mvnw.cmd verify
-```
-
-Os testes usam H2 em modo PostgreSQL, Flyway e credenciais fictícias exclusivas do profile `test`; não precisam do banco de desenvolvimento. Cobrem login, JWT, autorização, bootstrap, cadastro dos dois perfis, login do usuário cadastrado, listagem sem segredos, validações, limite BCrypt em bytes e unicidade protegida também pelo banco. O cenário de corrida força a checagem prévia a não detectar a duplicidade e verifica a restrição real, sem depender de timing entre threads. Testes de serviços usam Mockito. JaCoCo gera `target/site/jacoco/index.html` e exige ao menos 70% de cobertura de linhas no pacote `service`.
-
-Os testes de clientes/produtos cobrem ambos os perfis, validações, limites, ordenação, persistência, duplicidade e restrições reais do banco. A migração também é verificada sobre uma base H2 na versão V1 com usuário existente, comprovando sua preservação após a V2.
-
-Para validar os testes de integração com PostgreSQL, use **uma base temporária exclusiva** e configure `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` e `SPRING_DATASOURCE_DRIVER_CLASS_NAME=org.postgresql.Driver`. Execute `./mvnw -Dtest=AuthIntegrationTest,UsuarioIntegrationTest,CadastrosIntegrationTest,PedidosIntegrationTest verify` (no PowerShell, use `.\mvnw.cmd` e coloque o argumento `-Dtest=...` entre aspas). Esses testes limpam as tabelas de usuários, clientes e produtos da base configurada; nunca aponte para `sglu` ou para uma base com dados que precisam ser preservados. Remova essas variáveis após a validação para voltar ao H2 padrão.
-
-O workflow de CI executa `verify` em push/PR quando estas alterações forem publicadas. Proteção de branch deve ser configurada no GitHub pela equipe.
-
-**Pendência de aderência ao enunciado:** ele menciona JUnit 5. A stack original Spring Boot 4.1.1 utiliza JUnit 6 e Spring Framework 7, que [exige JUnit 6](https://github.com/spring-projects/spring-framework/wiki/Spring-Framework-7.0-Release-Notes#baseline-upgrades). Mantivemos essa stack; alinhar a versão com o professor ou planejar a migração conjunta da stack, sem forçar JUnit 5 incompatível.
-
-## Entradas de estoque — RF08
-
-Administradores e Operadores autenticados podem registrar entradas em `POST /api/estoque/entradas`:
-
-```json
-{"produtoId": 1, "quantidade": 10, "data": "2026-11-09"}
-```
-
-A resposta `201` informa a movimentação, produto, quantidade, data, instante de registro, usuário responsável e `saldoAtual` após a operação. A data informada é obrigatória; não há restrição de passado/futuro no RF08. Quantidade deve ser inteira positiva. Por compatibilidade com o tipo INTEGER, quantidade e saldo têm limite técnico de 2.147.483.647; exceder o saldo retorna `409 SALDO_LIMITE_EXCEDIDO`. Dados inválidos retornam 400 e autenticação inválida retorna 401.
-
-A migração V5 cria o saldo inicial zero dos produtos existentes e a tabela `movimentacoes_estoque`. Saldo e movimentação ENTRADA são gravados na mesma transação; um bloqueio por produto protege entradas concorrentes. Uma falha desfaz ambos. A autoria vem do JWT, nunca do formulário.
-
-Validação manual: registre 10 unidades e depois 5 do mesmo produto; as respostas devem apresentar saldos 10 e 15. Quantidade zero, negativa, fracionada, produto inexistente ou data inválida não podem alterar o saldo. Execute `./mvnw verify` para incluir os testes de concorrência, rollback, permissões e migração V4→V5. Para PostgreSQL temporário, inclua `EstoqueIntegrationTest` e `PedidosMigrationTest` na seleção de testes descrita acima.
-
-O RF08 cobre o registro de entradas. A consulta de saldos/alertas (RF10) está descrita abaixo; o despacho com baixa (RF09) está descrito ao final. Inventário (RF11) e consulta de movimentações (RF12) são etapas seguintes. O retorno de saldo é uma fotografia após aquela entrada. A API não oferece reenvio idempotente; em falha de conexão após envio, confira o registro antes de repetir.
-
-## Consulta de estoque — RF10
-
-`GET /api/estoque` permite Administrador e Operador autenticados e retorna todos os produtos, inclusive aqueles sem movimentações, ordenados por nome e id. Exemplo de item (`id` identifica o produto):
-
-```json
-{"id":1,"codigo":"P-001","nome":"Produto","saldo":5,"estoqueMinimo":5,"abaixoOuNoMinimo":true}
-```
-
-O indicador é calculado pelo domínio na leitura: `saldo <= estoqueMinimo`, inclusive 0/0. A consulta não altera saldos nem gera movimentações e retorna `[]` quando não há produtos. Sem autenticação válida retorna 401. Não há migração adicional: utiliza o saldo criado na V5 (RF08).
-
-Valide saldo abaixo, igual e acima do mínimo e consulte novamente após uma entrada. A resposta deve refletir o saldo persistido e remover o alerta somente ao ultrapassar o mínimo. Testes automatizados incluem ambos os perfis, produtos sem movimentação, ordenação, lista vazia, autenticação e ausência de efeitos colaterais. O RF09 integra essa consulta à baixa no despacho, conforme a seção seguinte.
-
-## Despacho com baixa de estoque — RF09 / RN03
-
-A rota existente `POST /api/pedidos/{id}/avancar`, com `{"statusAtual":"EM_SEPARACAO"}`, passa a conferir e baixar todos os itens ao mudar para DESPACHADO. Administrador e Operador podem executar a ação. Saldo exatamente igual à quantidade solicitada permite despacho; estoque mínimo é um alerta, não uma reserva.
-
-Pedido, saldos, movimentações SAIDA e histórico de status participam da mesma transação. O pedido é bloqueado durante avanço/edição/cancelamento; os produtos são bloqueados por id em ordem crescente, usando o mesmo bloqueio das entradas. Falhas desfazem a operação inteira. Repetir uma tentativa com status antigo retorna `409 STATUS_DESATUALIZADO` e não gera nova baixa. Avançar para EM_TRANSITO ou ENTREGUE também não repete a baixa.
-
-Se faltar saldo, a API retorna `409 ESTOQUE_INSUFICIENTE`, sem alterar o pedido, o histórico ou qualquer saldo:
-
-```json
-{"codigo":"ESTOQUE_INSUFICIENTE","mensagem":"Despacho bloqueado: há produtos com estoque insuficiente. Nenhum item foi baixado","detalhes":{},"itens":[{"produtoId":1,"codigo":"P1","nome":"Produto","solicitado":5,"disponivel":2,"faltante":3}]}
-```
-
-A migração V6 permite SAIDA, vincula a movimentação ao pedido e impede saídas duplicadas do mesmo produto/pedido. Preserva saldos e entradas existentes. Pedidos que já estavam despachados antes da V6 não sofrem baixa retroativa. A saída registra quantidade positiva, usuário da sessão, instante do servidor e data no fuso America/Sao_Paulo.
-
-Validação: crie um pedido com dois produtos, sendo um insuficiente; avance para separação e tente despachar. Confira 409, status e saldos intactos. Reponha o que falta pelo RF08, tente novamente e confira a baixa dos dois produtos, histórico e consulta RF10. Testes cobrem rollback real de movimentação/histórico, concorrência entre pedidos, duplicidade, entrada concorrente e edição/cancelamento simultâneos. Para executar em PostgreSQL temporário, inclua `DespachoIntegrationTest,PedidosIntegrationTest,EstoqueIntegrationTest,PedidosMigrationTest` na seleção de testes; nunca aponte para uma base com dados de desenvolvimento.
-
-## Inventário e movimentações — RF11 / RF12
-
-`POST /api/estoque/ajustes` é exclusivo do Administrador. Recebe `produtoId`, `quantidadeContada` (inteiro de 0 a 2147483647) e `justificativa` obrigatória de até 500 caracteres. A quantidade contada substitui o saldo; a diferença gera AJUSTE_ENTRADA ou AJUSTE_SAIDA, com quantidade positiva, na mesma transação e sob bloqueio do produto. Contagem igual ao saldo retorna 400 no campo quantidadeContada e não gera movimento. Data e instante do ajuste usam a mesma leitura do relógio; a data considera America/Sao_Paulo.
-
-`GET /api/estoque/{produtoId}/movimentacoes` está disponível para Administrador e Operador. Retorna entradas, saídas e ajustes, com data, tipo, quantidade, responsável, pedido e justificativa. Ordenação: data, instante de registro e id decrescentes. Produto sem movimentos retorna []; produto inexistente retorna 400. As migrações existentes V7/V9 suportam os ajustes; esta integração não adiciona migração.
-
-Para validar: registre entrada de 10, ajuste para 7, depois 12 e depois zero. Confira saldo e histórico; repita o saldo zero e confirme 400 sem novo movimento. Operador deve receber 403 no ajuste e 200 na consulta. A suíte inclui teste de data na virada do dia UTC/São Paulo.
-
-## RF13 e RF14 — timeline e ocorrências
-
-Administradores e Operadores consultam `GET /api/pedidos/{id}/timeline` e registram ocorrências em `POST /api/pedidos/{id}/ocorrencias`. O corpo contém tipo (ATRASO, AVARIA ou DESTINATARIO_AUSENTE), descricao obrigatória com até 500 caracteres e data obrigatória. O autor vem da sessão; o instante do registro vem do servidor. O registro preserva status e estoque. Pedidos entregues/cancelados recusam novas ocorrências com 409. O bloqueio transacional do pedido serializa ocorrências com avanço/cancelamento.
-
-A timeline reúne status e ocorrências em ordem cronológica de registro, com autoria e data da ocorrência quando aplicável. Testes incluem validações, autenticação, preservação do status e registro concorrente com encerramento.
-
-## RF15 e RF16 — atraso e atualização
-
-O atraso é calculado na leitura pelo calendário de America/Sao_Paulo: prazo anterior a hoje e status diferente de ENTREGUE/CANCELADO. Vencer hoje não é atraso. Lista, detalhe e acompanhamento interno usam a mesma regra de domínio; a ocorrência ATRASO não muda o status nem substitui o cálculo do prazo.
-
-O acompanhamento retorna dados atuais e intervalo de 30 segundos, com no-store. A interface consulta novamente o detalhe/timeline e o portal sem recarregar a página. A suíte verifica prazo hoje/futuro/vencido e encerrados; a homologação integrada mede a propagação com PostgreSQL e navegador.
-
-Integração de 25/11: preservados a tela de entregas, o contrato público restrito e o horário da última consulta da main. Tratamento local de timeout e cancelamento restaurado. Intervalo de 30 segundos preservado; o ajuste do limite de propagação será tratado separadamente.
-
-RF16 / RNF04: consultas periódicas a cada 10 segundos, com timeout de 8 segundos no front e atualização ao retornar à aba. A margem inclui rede e renderização; indisponibilidade de rede/servidor e suspensão da aba impedem garantir o prazo de 30 segundos. O contrato público informa o intervalo de 10 segundos.
-
-## RF18 / RF19 — Relatórios de desempenho
-
-Acesso exclusivo do Administrador. Frontend: `/relatorios`. API:
-`GET /api/relatorios/desempenho?inicio=2026-11-01&fim=2026-11-30`
-com Bearer token. Datas obrigatórias em AAAA-MM-DD; início posterior ao fim resulta em HTTP 400.
-Operador recebe 403; sem autenticação, 401.
-
-Interpretação temporal adotada para o período escolhido (o enunciado não define a data-base de RF18):
-- Quantidade por status: pedidos **criados** no período, agrupados pelo **status atual**. Os cinco status não cancelados são retornados, inclusive com zero.
-- Pontualidade: pedidos **entregues** no período, independentemente da criação. Percentual = entregas no prazo / total de entregas do período × 100, arredondado para duas casas.
-- RN07: cancelados ficam fora dos dois indicadores. A data do registro ENTREGUE é comparada ao prazo, incluindo o próprio dia.
-- Todas as datas usam America/Sao_Paulo. Os dois dias do filtro são inclusivos.
-- Sem entregas, percentualNoPrazo é null; a tela informa que não há base de cálculo. Zero por cento é reservado para entregas existentes, todas atrasadas.
-- As contagens e entregas são consultadas em uma transação de leitura consistente. Não são expostos clientes, itens ou dados pessoais.
-- RF19: tempoMedioEntregaDias é a média das durações entre criação e registro ENTREGUE, considerando as mesmas entregas do período da pontualidade. Usa dias de 24 horas, inclui frações e arredonda somente a média final para duas casas. Sem entregas retorna null; uma entrega imediata pode resultar em 0,00 dia.
-
-Validação automatizada do RF18/RF19: RelatorioIntegrationTest e RelatorioServiceTest verificam autorização, filtros, limites de data/fuso, cancelados, arredondamento, períodos inválidos e vazio. A tela permite repetir consultas com falha e descarta respostas do período anterior ao trocar o filtro.
-
-
-Validação em 26/11/2026: suíte completa com 198 testes aprovados; JaCoCo aprovado (RelatorioService com 100% das linhas e decisões cobertas). Frontend passou em TypeScript, build e lint. O cenário integrado usa PostgreSQL temporário e dados fictícios, com verificação da tela em desktop e celular, filtros, período vazio, falha/recuperação e acesso exclusivo do Administrador.
+- Uma branch por issue, com o requisito no nome (por exemplo, `feature/RF06-listar-pedidos`). O workflow `auto-pr.yml` abre o PR para a `main` automaticamente.
+- A `main` só recebe código por PR revisado por outro integrante e com o check `verify` aprovado. Essa proteção é configurada no GitHub por um administrador do repositório, conforme [.github/FLUXO.md](.github/FLUXO.md).
+- Use somente dados fictícios em testes, exemplos e demonstrações (RNF06).
